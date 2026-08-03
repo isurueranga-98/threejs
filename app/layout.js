@@ -1,8 +1,8 @@
 import "./globals.css";
 
 export const metadata = {
-  title: "I-95 / New York",
-  description: "An interactive three-dimensional study of New York's Interstate 95 corridor.",
+  title: "AI Engineer / Interactive Portfolio",
+  description: "A driveable three-dimensional AI engineering portfolio.",
 };
 
 export default function RootLayout({ children }) {

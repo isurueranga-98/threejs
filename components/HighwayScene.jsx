@@ -5,8 +5,7 @@ import { Html, KeyboardControls, useGLTF, useKeyboardControls, useProgress } fro
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 
-const WORLD_SIZE = 140;
-const ROAD_MATERIALS = new Set(["highway", "nyc_road", "Cracked_Asphalt", "Intersection", "road_one_laner.001", "newer_road.001", "OFFICIAL_MARKINGS.", "bike_lane.001", "zebra_crossings_new"]);
+const WORLD_SIZE = 52;
 const keyMap = [
   { name: "accelerate", keys: ["KeyW", "ArrowUp"] },
   { name: "brake", keys: ["KeyS", "ArrowDown"] },
@@ -54,7 +53,7 @@ function findRoadSpawn(meshes) {
   }
   const spawn = best || { position: new THREE.Vector3(), heading: 0 };
   const selected = [];
-  for (const radius of [9, 18, 28, 40]) {
+  for (const radius of [5, 10, 16, 22]) {
     let choice = null;
     let choiceScore = Infinity;
     for (const point of candidates) {
@@ -69,7 +68,7 @@ function findRoadSpawn(meshes) {
 }
 
 function City({ onReady }) {
-  const { scene } = useGLTF("/models/new-york-interstate-95.glb");
+  const { scene } = useGLTF("/models/neighbourhood_city_modular_lowpoly.glb");
   const world = useMemo(() => {
     const model = scene.clone(true);
     const sourceBox = new THREE.Box3().setFromObject(model);
@@ -84,8 +83,14 @@ function City({ onReady }) {
       if (!child.isMesh) return;
       child.castShadow = false;
       child.receiveShadow = true;
-      const materials = Array.isArray(child.material) ? child.material : [child.material];
-      if (materials.some((material) => ROAD_MATERIALS.has(material?.name))) roads.push(child);
+      child.frustumCulled = true;
+      let ancestor = child;
+      let isRoad = false;
+      while (ancestor && ancestor !== model) {
+        if (/road_/i.test(ancestor.name || "")) { isRoad = true; break; }
+        ancestor = ancestor.parent;
+      }
+      if (isRoad) roads.push(child);
     });
     const spawn = findRoadSpawn(roads);
     const stopDetails = [
@@ -370,5 +375,5 @@ export default function HighwayScene(props) {
   return <div className="absolute inset-0"><KeyboardControls map={keyMap}><Canvas shadows dpr={[1, 1.35]} camera={{ position: [0, 5, 12], fov: 58, near: 0.08, far: 280 }} gl={{ antialias: true, powerPreference: "high-performance" }}><color attach="background" args={["#071821"]} /><fog attach="fog" args={["#071821", 85, 210]} /><ambientLight intensity={0.95} color="#b9f5f1" /><hemisphereLight args={["#78d8df", "#071014", 1.7]} /><directionalLight castShadow position={[45, 75, 35]} intensity={2.8} color="#d9fffb" shadow-mapSize={[1024, 1024]} /><directionalLight position={[-30, 25, -35]} intensity={0.65} color="#7c5cff" /><GameWorld {...props} /></Canvas></KeyboardControls></div>;
 }
 
-useGLTF.preload("/models/new-york-interstate-95.glb");
+useGLTF.preload("/models/neighbourhood_city_modular_lowpoly.glb");
 useGLTF.preload("/models/lprv-rover.glb");
