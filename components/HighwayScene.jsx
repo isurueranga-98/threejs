@@ -2,7 +2,7 @@
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Html, KeyboardControls, useGLTF, useKeyboardControls, useProgress } from "@react-three/drei";
-import { Suspense, useEffect, useMemo, useRef } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 
 const WORLD_SIZE = 140;
@@ -23,6 +23,7 @@ function findRoadSpawn(meshes) {
   const ab = new THREE.Vector3(), ac = new THREE.Vector3(), bc = new THREE.Vector3();
   const normal = new THREE.Vector3(), center = new THREE.Vector3(), direction = new THREE.Vector3();
   let best = null, bestScore = Infinity;
+  const candidates = [];
   for (const mesh of search) {
     const position = mesh.geometry.attributes.position;
     const index = mesh.geometry.index;
@@ -42,6 +43,7 @@ function findRoadSpawn(meshes) {
       direction.copy(longest); direction.y = 0;
       const area = new THREE.Vector3().crossVectors(ab, ac).length() * 0.5;
       if (area < 0.08 || direction.lengthSq() < 0.1) continue;
+      candidates.push(center.clone());
       const score = center.x * center.x + center.z * center.z - Math.min(area, 8) * 3;
       if (score < bestScore) {
         bestScore = score;
@@ -50,7 +52,20 @@ function findRoadSpawn(meshes) {
       }
     }
   }
-  return best || { position: new THREE.Vector3(), heading: 0 };
+  const spawn = best || { position: new THREE.Vector3(), heading: 0 };
+  const selected = [];
+  for (const radius of [9, 18, 28, 40]) {
+    let choice = null;
+    let choiceScore = Infinity;
+    for (const point of candidates) {
+      const distance = point.distanceTo(spawn.position);
+      if (selected.some((item) => item.distanceTo(point) < 6)) continue;
+      const score = Math.abs(distance - radius);
+      if (score < choiceScore) { choice = point; choiceScore = score; }
+    }
+    if (choice) selected.push(choice.clone());
+  }
+  return { ...spawn, stopPoints: selected };
 }
 
 function City({ onReady }) {
@@ -72,7 +87,15 @@ function City({ onReady }) {
       const materials = Array.isArray(child.material) ? child.material : [child.material];
       if (materials.some((material) => ROAD_MATERIALS.has(material?.name))) roads.push(child);
     });
-    return { model, roads, spawn: findRoadSpawn(roads) };
+    const spawn = findRoadSpawn(roads);
+    const stopDetails = [
+      { id: "about", index: "01", label: "About me", color: "#16e6d1" },
+      { id: "experience", index: "02", label: "Experience", color: "#7c5cff" },
+      { id: "projects", index: "03", label: "Projects", color: "#16e6d1" },
+      { id: "stack", index: "04", label: "AI stack", color: "#7c5cff" },
+    ];
+    const stops = spawn.stopPoints.map((position, index) => ({ ...stopDetails[index], position }));
+    return { model, roads, spawn, stops };
   }, [scene]);
   useEffect(() => onReady(world), [onReady, world]);
   return <primitive object={world.model} />;
@@ -96,10 +119,31 @@ function Rover() {
 
 function Loader() {
   const { progress } = useProgress();
-  return <Html center><div className="w-60 border border-white/20 bg-[#101410]/95 p-4 text-white shadow-2xl"><div className="mb-3 flex justify-between text-[8px] font-bold uppercase tracking-[.22em]"><span>Preparing drive</span><span>{Math.round(progress)}%</span></div><div className="h-1 bg-white/10"><div className="h-full bg-[#ec5b38]" style={{ width: `${progress}%` }} /></div></div></Html>;
+  return <Html center><div className="w-60 border border-cyan-300/20 bg-[#07141d]/95 p-4 text-white shadow-2xl"><div className="mb-3 flex justify-between text-[8px] font-bold uppercase tracking-[.22em]"><span>Loading portfolio route</span><span>{Math.round(progress)}%</span></div><div className="h-1 bg-white/10"><div className="h-full bg-[#16e6d1]" style={{ width: `${progress}%` }} /></div></div></Html>;
 }
 
-function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry }) {
+function PortfolioMarkers({ stops = [] }) {
+  return stops.map((stop) => (
+    <group key={stop.id} position={[stop.position.x, stop.position.y + 0.08, stop.position.z]}>
+      <mesh position={[0, 0.65, 0]}>
+        <cylinderGeometry args={[0.025, 0.025, 1.3, 10]} />
+        <meshBasicMaterial color={stop.color} transparent opacity={0.75} />
+      </mesh>
+      <mesh position={[0, 1.34, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.22, 0.025, 10, 32]} />
+        <meshBasicMaterial color={stop.color} toneMapped={false} />
+      </mesh>
+      <pointLight position={[0, 1.15, 0]} color={stop.color} intensity={1.8} distance={4} />
+      <Html center position={[0, 1.75, 0]} distanceFactor={7}>
+        <div className="checkpoint-label whitespace-nowrap rounded-full border border-cyan-200/25 bg-[#06131c]/90 px-3 py-1.5 text-[7px] font-black uppercase tracking-[.18em] text-white shadow-xl backdrop-blur-md">
+          <span style={{ color: stop.color }}>{stop.index}</span><span className="mx-1.5 text-white/25">/</span>{stop.label}
+        </div>
+      </Html>
+    </group>
+  ));
+}
+
+function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, onCheckpoint }) {
   const car = useRef();
   const { camera, gl } = useThree();
   const [, getKeys] = useKeyboardControls();
@@ -113,6 +157,7 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry }) 
   const targetQuaternion = useMemo(() => new THREE.Quaternion(), []), cameraGoal = useMemo(() => new THREE.Vector3(), []), cameraTarget = useMemo(() => new THREE.Vector3(), []);
   const cameraOrigin = useMemo(() => new THREE.Vector3(), []), cameraVector = useMemo(() => new THREE.Vector3(), []);
   const touch = useRef({ id: null, x: 0, y: 0, yaw: 0, pitch: 0 });
+  const nearbyCheckpoint = useRef(null);
 
   useEffect(() => {
     const canvas = gl.domElement;
@@ -233,6 +278,12 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry }) 
       speed.current *= Math.exp(-3.2 * delta);
     }
 
+    const nearby = world.stops?.find((stop) => stop.position.distanceTo(car.current.position) < 2.1);
+    if (nearby?.id !== nearbyCheckpoint.current) {
+      nearbyCheckpoint.current = nearby?.id || null;
+      if (nearby) onCheckpoint?.(nearby);
+    }
+
     zAxis.copy(forward).projectOnPlane(normal).normalize().negate();
     xAxis.crossVectors(normal, zAxis).normalize();
     matrix.makeBasis(xAxis, normal, zAxis);
@@ -279,12 +330,13 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry }) 
 
 function GameWorld(props) {
   const worldRef = useRef(null);
-  const setWorld = (world) => { worldRef.current = world; };
-  return <><Suspense fallback={<Loader />}><City onReady={setWorld} /><VehicleController worldRef={worldRef} {...props} /></Suspense></>;
+  const [world, setWorldState] = useState(null);
+  const setWorld = (value) => { worldRef.current = value; setWorldState(value); };
+  return <><Suspense fallback={<Loader />}><City onReady={setWorld} /><PortfolioMarkers stops={world?.stops || []} /><VehicleController worldRef={worldRef} {...props} /></Suspense></>;
 }
 
 export default function HighwayScene(props) {
-  return <div className="absolute inset-0"><KeyboardControls map={keyMap}><Canvas shadows dpr={[1, 1.35]} camera={{ position: [0, 5, 12], fov: 58, near: 0.08, far: 280 }} gl={{ antialias: true, powerPreference: "high-performance" }}><color attach="background" args={["#aeb8b8"]} /><fog attach="fog" args={["#aeb8b8", 90, 220]} /><ambientLight intensity={1.3} /><hemisphereLight args={["#dce9e9", "#5d665c", 2.1]} /><directionalLight castShadow position={[45, 75, 35]} intensity={3.2} color="#fff2d9" shadow-mapSize={[1024, 1024]} /><GameWorld {...props} /></Canvas></KeyboardControls></div>;
+  return <div className="absolute inset-0"><KeyboardControls map={keyMap}><Canvas shadows dpr={[1, 1.35]} camera={{ position: [0, 5, 12], fov: 58, near: 0.08, far: 280 }} gl={{ antialias: true, powerPreference: "high-performance" }}><color attach="background" args={["#071821"]} /><fog attach="fog" args={["#071821", 85, 210]} /><ambientLight intensity={0.95} color="#b9f5f1" /><hemisphereLight args={["#78d8df", "#071014", 1.7]} /><directionalLight castShadow position={[45, 75, 35]} intensity={2.8} color="#d9fffb" shadow-mapSize={[1024, 1024]} /><directionalLight position={[-30, 25, -35]} intensity={0.65} color="#7c5cff" /><GameWorld {...props} /></Canvas></KeyboardControls></div>;
 }
 
 useGLTF.preload("/models/new-york-interstate-95.glb");
