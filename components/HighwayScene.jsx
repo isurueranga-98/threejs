@@ -1,0 +1,291 @@
+"use client";
+
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Html, KeyboardControls, useGLTF, useKeyboardControls, useProgress } from "@react-three/drei";
+import { Suspense, useEffect, useMemo, useRef } from "react";
+import * as THREE from "three";
+
+const WORLD_SIZE = 140;
+const ROAD_MATERIALS = new Set(["highway", "nyc_road", "Cracked_Asphalt", "Intersection", "road_one_laner.001", "newer_road.001", "OFFICIAL_MARKINGS.", "bike_lane.001", "zebra_crossings_new"]);
+const keyMap = [
+  { name: "accelerate", keys: ["KeyW", "ArrowUp"] },
+  { name: "brake", keys: ["KeyS", "ArrowDown"] },
+  { name: "left", keys: ["KeyA", "ArrowLeft"] },
+  { name: "right", keys: ["KeyD", "ArrowRight"] },
+  { name: "handbrake", keys: ["Space"] },
+  { name: "reset", keys: ["KeyR"] },
+];
+
+function findRoadSpawn(meshes) {
+  const preferred = meshes.filter((mesh) => mesh.material?.name === "highway");
+  const search = preferred.length ? preferred : meshes;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const ab = new THREE.Vector3(), ac = new THREE.Vector3(), bc = new THREE.Vector3();
+  const normal = new THREE.Vector3(), center = new THREE.Vector3(), direction = new THREE.Vector3();
+  let best = null, bestScore = Infinity;
+  for (const mesh of search) {
+    const position = mesh.geometry.attributes.position;
+    const index = mesh.geometry.index;
+    const triangleCount = index ? index.count / 3 : position.count / 3;
+    for (let i = 0; i < triangleCount; i += 1) {
+      const ia = index ? index.getX(i * 3) : i * 3;
+      const ib = index ? index.getX(i * 3 + 1) : i * 3 + 1;
+      const ic = index ? index.getX(i * 3 + 2) : i * 3 + 2;
+      a.fromBufferAttribute(position, ia).applyMatrix4(mesh.matrixWorld);
+      b.fromBufferAttribute(position, ib).applyMatrix4(mesh.matrixWorld);
+      c.fromBufferAttribute(position, ic).applyMatrix4(mesh.matrixWorld);
+      ab.subVectors(b, a); ac.subVectors(c, a); normal.crossVectors(ab, ac).normalize();
+      if (Math.abs(normal.y) < 0.78) continue;
+      center.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+      bc.subVectors(c, b);
+      const longest = [ab, ac, bc].sort((u, v) => v.lengthSq() - u.lengthSq())[0];
+      direction.copy(longest); direction.y = 0;
+      const area = new THREE.Vector3().crossVectors(ab, ac).length() * 0.5;
+      if (area < 0.08 || direction.lengthSq() < 0.1) continue;
+      const score = center.x * center.x + center.z * center.z - Math.min(area, 8) * 3;
+      if (score < bestScore) {
+        bestScore = score;
+        direction.normalize();
+        best = { position: center.clone(), heading: Math.atan2(direction.x, -direction.z) };
+      }
+    }
+  }
+  return best || { position: new THREE.Vector3(), heading: 0 };
+}
+
+function City({ onReady }) {
+  const { scene } = useGLTF("/models/new-york-interstate-95.glb");
+  const world = useMemo(() => {
+    const model = scene.clone(true);
+    const sourceBox = new THREE.Box3().setFromObject(model);
+    const size = sourceBox.getSize(new THREE.Vector3());
+    model.scale.setScalar(WORLD_SIZE / Math.max(size.x, size.z));
+    const box = new THREE.Box3().setFromObject(model);
+    const center = box.getCenter(new THREE.Vector3());
+    model.position.set(-center.x, -box.min.y, -center.z);
+    model.updateMatrixWorld(true);
+    const roads = [];
+    model.traverse((child) => {
+      if (!child.isMesh) return;
+      child.castShadow = false;
+      child.receiveShadow = true;
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      if (materials.some((material) => ROAD_MATERIALS.has(material?.name))) roads.push(child);
+    });
+    return { model, roads, spawn: findRoadSpawn(roads) };
+  }, [scene]);
+  useEffect(() => onReady(world), [onReady, world]);
+  return <primitive object={world.model} />;
+}
+
+function Rover() {
+  const { scene } = useGLTF("/models/lprv-rover.glb");
+  const rover = useMemo(() => {
+    const model = scene.clone(true);
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
+    model.scale.setScalar(0.75 / Math.max(size.x, size.z));
+    const scaled = new THREE.Box3().setFromObject(model);
+    const center = scaled.getCenter(new THREE.Vector3());
+    model.position.set(-center.x, -scaled.min.y + 0.08, -center.z);
+    model.traverse((child) => { if (child.isMesh) { child.castShadow = true; child.receiveShadow = true; } });
+    return model;
+  }, [scene]);
+  return <primitive object={rover} rotation={[0, -Math.PI / 2, 0]} />;
+}
+
+function Loader() {
+  const { progress } = useProgress();
+  return <Html center><div className="w-60 border border-white/20 bg-[#101410]/95 p-4 text-white shadow-2xl"><div className="mb-3 flex justify-between text-[8px] font-bold uppercase tracking-[.22em]"><span>Preparing drive</span><span>{Math.round(progress)}%</span></div><div className="h-1 bg-white/10"><div className="h-full bg-[#ec5b38]" style={{ width: `${progress}%` }} /></div></div></Html>;
+}
+
+function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry }) {
+  const car = useRef();
+  const { camera, gl } = useThree();
+  const [, getKeys] = useKeyboardControls();
+  const speed = useRef(0), steering = useRef(0), heading = useRef(0), spawned = useRef(false);
+  const lookYaw = useRef(0), lookPitch = useRef(0.18), lastLookInput = useRef(0), lastTelemetry = useRef(0);
+  const downRay = useMemo(() => new THREE.Raycaster(), []), wallRay = useMemo(() => new THREE.Raycaster(), []), cameraRay = useMemo(() => new THREE.Raycaster(), []);
+  const down = useMemo(() => new THREE.Vector3(0, -1, 0), []), forward = useMemo(() => new THREE.Vector3(), []);
+  const candidate = useMemo(() => new THREE.Vector3(), []), normal = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const probe = useMemo(() => new THREE.Vector3(), []), side = useMemo(() => new THREE.Vector3(), []);
+  const matrix = useMemo(() => new THREE.Matrix4(), []), xAxis = useMemo(() => new THREE.Vector3(), []), zAxis = useMemo(() => new THREE.Vector3(), []);
+  const targetQuaternion = useMemo(() => new THREE.Quaternion(), []), cameraGoal = useMemo(() => new THREE.Vector3(), []), cameraTarget = useMemo(() => new THREE.Vector3(), []);
+  const cameraOrigin = useMemo(() => new THREE.Vector3(), []), cameraVector = useMemo(() => new THREE.Vector3(), []);
+  const touch = useRef({ id: null, x: 0, y: 0, yaw: 0, pitch: 0 });
+
+  useEffect(() => {
+    const canvas = gl.domElement;
+    const pauseOnEscape = (event) => { if (active && event.code === "Escape") onUnlock?.(); };
+    const touchStart = (event) => {
+      if (!active || event.pointerType !== "touch" || event.clientX < window.innerWidth * 0.42) return;
+      touch.current = { id: event.pointerId, x: event.clientX, y: event.clientY, yaw: lookYaw.current, pitch: lookPitch.current };
+      canvas.setPointerCapture?.(event.pointerId);
+    };
+    const touchMove = (event) => {
+      if (touch.current.id !== event.pointerId) return;
+      event.preventDefault();
+      lookYaw.current = touch.current.yaw - (event.clientX - touch.current.x) * 0.005;
+      lookPitch.current = THREE.MathUtils.clamp(touch.current.pitch - (event.clientY - touch.current.y) * 0.004, -0.12, 0.72);
+      lastLookInput.current = performance.now();
+    };
+    const touchEnd = (event) => { if (touch.current.id === event.pointerId) touch.current.id = null; };
+    document.addEventListener("keydown", pauseOnEscape);
+    canvas.addEventListener("pointerdown", touchStart, { passive: true });
+    canvas.addEventListener("pointermove", touchMove, { passive: false });
+    canvas.addEventListener("pointerup", touchEnd);
+    canvas.addEventListener("pointercancel", touchEnd);
+    return () => {
+      document.removeEventListener("keydown", pauseOnEscape);
+      canvas.removeEventListener("pointerdown", touchStart);
+      canvas.removeEventListener("pointermove", touchMove);
+      canvas.removeEventListener("pointerup", touchEnd);
+      canvas.removeEventListener("pointercancel", touchEnd);
+    };
+  }, [active, gl, onUnlock]);
+
+  const resetCar = (world) => {
+    car.current.position.copy(world.spawn.position).add(new THREE.Vector3(0, 0.08, 0));
+    heading.current = world.spawn.heading;
+    speed.current = 0;
+    steering.current = 0;
+    car.current.rotation.set(0, heading.current, 0);
+  };
+
+  useFrame((_, rawDelta) => {
+    const world = worldRef.current;
+    if (!world || !car.current) return;
+    if (!spawned.current) { resetCar(world); spawned.current = true; }
+    const delta = Math.min(rawDelta, 0.04);
+    const keys = getKeys();
+    if (keys.reset) resetCar(world);
+
+    const accelerate = active && (keys.accelerate || mobile.accelerate);
+    const brake = active && (keys.brake || mobile.brake);
+    const steerLeft = active && (keys.left || mobile.left);
+    const steerRight = active && (keys.right || mobile.right);
+    const handbrake = active && keys.handbrake;
+
+    if (accelerate) speed.current += 4.5 * delta;
+    if (brake) speed.current += speed.current > 0.2 ? -15 * delta : -5.5 * delta;
+    if (!accelerate && !brake) speed.current *= Math.exp(-1.25 * delta);
+    if (handbrake) speed.current *= Math.exp(-6 * delta);
+    speed.current = THREE.MathUtils.clamp(speed.current, -3.5, 10);
+    const steerTarget = (Number(steerRight) - Number(steerLeft)) * 0.95;
+    steering.current = THREE.MathUtils.lerp(steering.current, steerTarget, Math.min(1, delta * 16));
+    if (!steerLeft && !steerRight) steering.current *= Math.exp(-9 * delta);
+
+    if (Math.abs(speed.current) > 0.05) {
+      const turnRate = Math.min(1.8, 0.55 + Math.abs(speed.current) * 0.09);
+      heading.current += steering.current * turnRate * delta * Math.sign(speed.current);
+    }
+    forward.set(Math.sin(heading.current), 0, -Math.cos(heading.current)).normalize();
+    candidate.copy(car.current.position).addScaledVector(forward, speed.current * delta);
+    side.set(-forward.z, 0, forward.x);
+
+    // Probe close to the current road level. This prevents an overhead flyover
+    // from being selected while still allowing ramps, slopes and small seams.
+    const currentRoadY = car.current.position.y - 0.08;
+    const probeOffsets = [
+      [0, 0],
+      [0.2, 0],
+      [-0.2, 0],
+      [0, 0.18],
+      [0, -0.18],
+    ];
+    const probeHits = [];
+    for (const [sideOffset, forwardOffset] of probeOffsets) {
+      probe.copy(candidate).addScaledVector(side, sideOffset).addScaledVector(forward, forwardOffset);
+      downRay.set(new THREE.Vector3(probe.x, currentRoadY + 0.48, probe.z), down);
+      downRay.far = 1.5;
+      const hit = downRay.intersectObjects(world.roads, false).find((item) => {
+        const heightChange = item.point.y - currentRoadY;
+        return heightChange <= 0.42 && heightChange >= -0.9;
+      });
+      probeHits.push(hit || null);
+    }
+    const centerHit = probeHits[0];
+    const rightHit = probeHits[1];
+    const leftHit = probeHits[2];
+    const frontHit = probeHits[3];
+    const rearHit = probeHits[4];
+    // Require the vehicle footprint to remain on the road. A fully supported
+    // cross-shaped fallback is allowed only for tiny gaps between road meshes.
+    const roadHit = centerHit && rightHit && leftHit
+      ? centerHit
+      : (!centerHit && rightHit && leftHit && frontHit && rearHit ? frontHit : null);
+    const travelDirection = speed.current >= 0 ? forward : forward.clone().negate();
+    wallRay.set(new THREE.Vector3(car.current.position.x, car.current.position.y + 0.28, car.current.position.z), travelDirection);
+    wallRay.far = 0.45 + Math.abs(speed.current * delta);
+    const obstacle = Math.abs(speed.current) > 0.15 && wallRay.intersectObject(world.model, true).find((hit) => !world.roads.includes(hit.object));
+
+    if (roadHit && !obstacle) {
+      car.current.position.set(candidate.x, roadHit.point.y + 0.08, candidate.z);
+      if (roadHit.face) normal.copy(roadHit.face.normal).transformDirection(roadHit.object.matrixWorld).normalize();
+    } else if (obstacle && Math.abs(speed.current) > 0.15) {
+      speed.current = 0;
+    } else if (!roadHit && Math.abs(speed.current) > 0.15) {
+      // Road-edge assist turns toward the supported side instead of allowing
+      // the car to cross the edge and become stranded outside the road mesh.
+      const travelSign = Math.sign(speed.current);
+      if (rightHit && !leftHit) heading.current += 1.15 * delta * travelSign;
+      if (leftHit && !rightHit) heading.current -= 1.15 * delta * travelSign;
+      speed.current *= Math.exp(-3.2 * delta);
+    }
+
+    zAxis.copy(forward).projectOnPlane(normal).normalize().negate();
+    xAxis.crossVectors(normal, zAxis).normalize();
+    matrix.makeBasis(xAxis, normal, zAxis);
+    targetQuaternion.setFromRotationMatrix(matrix);
+    car.current.quaternion.slerp(targetQuaternion, Math.min(1, delta * 9));
+
+    // A standard chase camera: free-look briefly, then settle behind the car.
+    if (performance.now() - lastLookInput.current > 1200) {
+      lookYaw.current = THREE.MathUtils.lerp(lookYaw.current, 0, 1 - Math.exp(-2.8 * delta));
+      lookPitch.current = THREE.MathUtils.lerp(lookPitch.current, 0.18, 1 - Math.exp(-2.8 * delta));
+    }
+    const viewHeading = heading.current + lookYaw.current;
+    const viewDirection = new THREE.Vector3(Math.sin(viewHeading), 0, -Math.cos(viewHeading));
+    cameraGoal.copy(car.current.position).addScaledVector(viewDirection, -3.6);
+    cameraGoal.y += 1.45 + lookPitch.current * 1.5;
+    cameraTarget.copy(car.current.position).addScaledVector(viewDirection, 2.2);
+    cameraTarget.y += 0.38 + lookPitch.current * 0.8;
+
+    // Keep the rover visible beneath bridges and inside tunnels. If geometry
+    // blocks the desired chase-camera position, move the camera in front of it.
+    cameraOrigin.copy(car.current.position);
+    cameraOrigin.y += 0.32;
+    cameraVector.subVectors(cameraGoal, cameraOrigin);
+    const desiredCameraDistance = cameraVector.length();
+    cameraVector.normalize();
+    cameraRay.set(cameraOrigin, cameraVector);
+    cameraRay.far = desiredCameraDistance;
+    const cameraBlocker = cameraRay.intersectObject(world.model, true)[0];
+    if (cameraBlocker && cameraBlocker.distance < desiredCameraDistance) {
+      cameraGoal.copy(cameraOrigin).addScaledVector(cameraVector, Math.max(0.42, cameraBlocker.distance - 0.14));
+    }
+    camera.position.lerp(cameraGoal, 1 - Math.exp(-(cameraBlocker ? 18 : 7) * delta));
+    camera.lookAt(cameraTarget);
+
+    const now = performance.now();
+    if (now - lastTelemetry.current > 90) {
+      lastTelemetry.current = now;
+      onTelemetry?.({ speed: Math.round(Math.abs(speed.current) * 3.6), reverse: speed.current < -0.1 });
+    }
+  });
+
+  return <group ref={car}><Rover /></group>;
+}
+
+function GameWorld(props) {
+  const worldRef = useRef(null);
+  const setWorld = (world) => { worldRef.current = world; };
+  return <><Suspense fallback={<Loader />}><City onReady={setWorld} /><VehicleController worldRef={worldRef} {...props} /></Suspense></>;
+}
+
+export default function HighwayScene(props) {
+  return <div className="absolute inset-0"><KeyboardControls map={keyMap}><Canvas shadows dpr={[1, 1.35]} camera={{ position: [0, 5, 12], fov: 58, near: 0.08, far: 280 }} gl={{ antialias: true, powerPreference: "high-performance" }}><color attach="background" args={["#aeb8b8"]} /><fog attach="fog" args={["#aeb8b8", 90, 220]} /><ambientLight intensity={1.3} /><hemisphereLight args={["#dce9e9", "#5d665c", 2.1]} /><directionalLight castShadow position={[45, 75, 35]} intensity={3.2} color="#fff2d9" shadow-mapSize={[1024, 1024]} /><GameWorld {...props} /></Canvas></KeyboardControls></div>;
+}
+
+useGLTF.preload("/models/new-york-interstate-95.glb");
+useGLTF.preload("/models/lprv-rover.glb");
