@@ -145,9 +145,11 @@ function PortfolioMarkers({ stops = [] }) {
 
 function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, onCheckpoint }) {
   const car = useRef();
+  const bodyVisual = useRef();
   const { camera, gl } = useThree();
   const [, getKeys] = useKeyboardControls();
   const speed = useRef(0), steering = useRef(0), heading = useRef(0), spawned = useRef(false);
+  const previousSpeed = useRef(0), suspensionOffset = useRef(0), suspensionVelocity = useRef(0);
   const lookYaw = useRef(0), lookPitch = useRef(0.18), lastLookInput = useRef(0), lastTelemetry = useRef(0);
   const downRay = useMemo(() => new THREE.Raycaster(), []), wallRay = useMemo(() => new THREE.Raycaster(), []), cameraRay = useMemo(() => new THREE.Raycaster(), []);
   const down = useMemo(() => new THREE.Vector3(0, -1, 0), []), forward = useMemo(() => new THREE.Vector3(), []);
@@ -193,8 +195,12 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     car.current.position.copy(world.spawn.position).add(new THREE.Vector3(0, 0.08, 0));
     heading.current = world.spawn.heading;
     speed.current = 0;
+    previousSpeed.current = 0;
     steering.current = 0;
+    suspensionOffset.current = 0;
+    suspensionVelocity.current = 0;
     car.current.rotation.set(0, heading.current, 0);
+    if (bodyVisual.current) { bodyVisual.current.position.y = 0; bodyVisual.current.rotation.set(0, 0, 0); }
   };
 
   useFrame((_, rawDelta) => {
@@ -211,18 +217,26 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     const steerRight = active && (keys.right || mobile.right);
     const handbrake = active && keys.handbrake;
 
-    if (accelerate) speed.current += 4.5 * delta;
-    if (brake) speed.current += speed.current > 0.2 ? -15 * delta : -5.5 * delta;
-    if (!accelerate && !brake) speed.current *= Math.exp(-1.25 * delta);
-    if (handbrake) speed.current *= Math.exp(-6 * delta);
+    // Longitudinal vehicle dynamics: engine force falls with speed while
+    // rolling resistance and quadratic aerodynamic drag always oppose motion.
+    const speedRatio = Math.min(1, Math.abs(speed.current) / 10);
+    const engineAcceleration = accelerate ? 5.2 * (1 - speedRatio * 0.62) : 0;
+    const brakeAcceleration = brake ? (speed.current > 0.2 ? -12 : -4.4) : 0;
+    const rollingResistance = Math.abs(speed.current) > 0.02 ? -Math.sign(speed.current) * 0.34 : 0;
+    const aerodynamicDrag = -0.018 * speed.current * Math.abs(speed.current);
+    speed.current += (engineAcceleration + brakeAcceleration + rollingResistance + aerodynamicDrag) * delta;
+    if (!accelerate && !brake && Math.abs(speed.current) < 0.035) speed.current = 0;
+    if (handbrake) speed.current *= Math.exp(-7.5 * delta);
     speed.current = THREE.MathUtils.clamp(speed.current, -3.5, 10);
-    const steerTarget = (Number(steerRight) - Number(steerLeft)) * 0.95;
-    steering.current = THREE.MathUtils.lerp(steering.current, steerTarget, Math.min(1, delta * 16));
+    const steerTarget = (Number(steerRight) - Number(steerLeft)) * 0.72;
+    steering.current = THREE.MathUtils.lerp(steering.current, steerTarget, Math.min(1, delta * 14));
     if (!steerLeft && !steerRight) steering.current *= Math.exp(-9 * delta);
 
     if (Math.abs(speed.current) > 0.05) {
-      const turnRate = Math.min(1.8, 0.55 + Math.abs(speed.current) * 0.09);
-      heading.current += steering.current * turnRate * delta * Math.sign(speed.current);
+      // Bicycle-model yaw: turning depends on steering angle, wheelbase and velocity.
+      const wheelbase = 0.72;
+      const yawRate = THREE.MathUtils.clamp((speed.current / wheelbase) * Math.tan(steering.current) * 0.23, -1.9, 1.9);
+      heading.current += yawRate * delta;
     }
     forward.set(Math.sin(heading.current), 0, -Math.cos(heading.current)).normalize();
     candidate.copy(car.current.position).addScaledVector(forward, speed.current * delta);
@@ -265,10 +279,13 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     const obstacle = Math.abs(speed.current) > 0.15 && wallRay.intersectObject(world.model, true).find((hit) => !world.roads.includes(hit.object));
 
     if (roadHit && !obstacle) {
+      const roadDelta = roadHit.point.y + 0.08 - car.current.position.y;
+      suspensionVelocity.current += roadDelta * 26 * delta;
       car.current.position.set(candidate.x, roadHit.point.y + 0.08, candidate.z);
       if (roadHit.face) normal.copy(roadHit.face.normal).transformDirection(roadHit.object.matrixWorld).normalize();
     } else if (obstacle && Math.abs(speed.current) > 0.15) {
-      speed.current = 0;
+      speed.current *= -0.16;
+      suspensionVelocity.current += 0.6;
     } else if (!roadHit && Math.abs(speed.current) > 0.15) {
       // Road-edge assist turns toward the supported side instead of allowing
       // the car to cross the edge and become stranded outside the road mesh.
@@ -289,6 +306,20 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     matrix.makeBasis(xAxis, normal, zAxis);
     targetQuaternion.setFromRotationMatrix(matrix);
     car.current.quaternion.slerp(targetQuaternion, Math.min(1, delta * 9));
+
+    // Damped suspension plus acceleration pitch and cornering body roll.
+    suspensionVelocity.current -= suspensionOffset.current * 38 * delta;
+    suspensionVelocity.current *= Math.exp(-9 * delta);
+    suspensionOffset.current = THREE.MathUtils.clamp(suspensionOffset.current + suspensionVelocity.current * delta, -0.055, 0.055);
+    const longitudinalAcceleration = (speed.current - previousSpeed.current) / Math.max(delta, 0.001);
+    previousSpeed.current = speed.current;
+    if (bodyVisual.current) {
+      bodyVisual.current.position.y = suspensionOffset.current;
+      const pitchTarget = THREE.MathUtils.clamp(-longitudinalAcceleration * 0.012, -0.11, 0.11);
+      const rollTarget = THREE.MathUtils.clamp(-steering.current * Math.abs(speed.current) * 0.018, -0.14, 0.14);
+      bodyVisual.current.rotation.x = THREE.MathUtils.lerp(bodyVisual.current.rotation.x, pitchTarget, 1 - Math.exp(-7 * delta));
+      bodyVisual.current.rotation.z = THREE.MathUtils.lerp(bodyVisual.current.rotation.z, rollTarget, 1 - Math.exp(-8 * delta));
+    }
 
     // A standard chase camera: free-look briefly, then settle behind the car.
     if (performance.now() - lastLookInput.current > 1200) {
@@ -325,7 +356,7 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     }
   });
 
-  return <group ref={car}><Rover /></group>;
+  return <group ref={car}><group ref={bodyVisual}><Rover /></group></group>;
 }
 
 function GameWorld(props) {
