@@ -1,11 +1,13 @@
 "use client";
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Html, KeyboardControls, useGLTF, useKeyboardControls, useProgress } from "@react-three/drei";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { ContactShadows, Html, KeyboardControls, useGLTF, useKeyboardControls, useProgress } from "@react-three/drei";
+import { Suspense, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 
 const WORLD_SIZE = 52;
+const HOVER_HEIGHT = 0.65;
+const CITY_BOUNDARY_MARGIN = 1;
 const keyMap = [
   { name: "accelerate", keys: ["KeyW", "ArrowUp"] },
   { name: "brake", keys: ["KeyS", "ArrowDown"] },
@@ -22,7 +24,6 @@ function findRoadSpawn(meshes) {
   const ab = new THREE.Vector3(), ac = new THREE.Vector3(), bc = new THREE.Vector3();
   const normal = new THREE.Vector3(), center = new THREE.Vector3(), direction = new THREE.Vector3();
   let best = null, bestScore = Infinity;
-  const candidates = [];
   for (const mesh of search) {
     const position = mesh.geometry.attributes.position;
     const index = mesh.geometry.index;
@@ -42,7 +43,6 @@ function findRoadSpawn(meshes) {
       direction.copy(longest); direction.y = 0;
       const area = new THREE.Vector3().crossVectors(ab, ac).length() * 0.5;
       if (area < 0.08 || direction.lengthSq() < 0.1) continue;
-      candidates.push(center.clone());
       const score = center.x * center.x + center.z * center.z - Math.min(area, 8) * 3;
       if (score < bestScore) {
         bestScore = score;
@@ -52,19 +52,68 @@ function findRoadSpawn(meshes) {
     }
   }
   const spawn = best || { position: new THREE.Vector3(), heading: 0 };
-  const selected = [];
-  for (const radius of [5, 10, 16, 22]) {
-    let choice = null;
-    let choiceScore = Infinity;
-    for (const point of candidates) {
-      const distance = point.distanceTo(spawn.position);
-      if (selected.some((item) => item.distanceTo(point) < 6)) continue;
-      const score = Math.abs(distance - radius);
-      if (score < choiceScore) { choice = point; choiceScore = score; }
-    }
-    if (choice) selected.push(choice.clone());
-  }
-  return { ...spawn, stopPoints: selected };
+  const routeForward = new THREE.Vector3(Math.sin(spawn.heading), 0, -Math.cos(spawn.heading));
+  const routeSide = new THREE.Vector3(-routeForward.z, 0, routeForward.x);
+  const roadAnchor = spawn.position.clone().addScaledVector(routeForward, 6.5);
+  const encounterPosition = roadAnchor.clone().addScaledVector(routeSide, -5.4);
+  encounterPosition.y += 0.14;
+  const faceRoad = roadAnchor.clone().sub(encounterPosition).normalize();
+  const experienceAnchor = spawn.position.clone().addScaledVector(routeForward, 8.5);
+  const experiencePosition = experienceAnchor.clone().addScaledVector(routeSide, -21);
+  experiencePosition.y += 0.08;
+  const experienceFaceRoad = experienceAnchor.clone().sub(experiencePosition).normalize();
+  return {
+    ...spawn,
+    encounter: {
+      position: encounterPosition,
+      heading: Math.atan2(faceRoad.x, faceRoad.z) + (3 * Math.PI) / 4,
+    },
+    experience: {
+      position: experiencePosition,
+      heading: Math.atan2(experienceFaceRoad.x, experienceFaceRoad.z) + Math.PI / 2,
+    },
+  };
+}
+
+function CityBoundary({ bounds }) {
+  const layout = useMemo(() => {
+    const center = bounds.getCenter(new THREE.Vector3());
+    const size = bounds.getSize(new THREE.Vector3());
+    return {
+      center,
+      size,
+      wallY: bounds.min.y + 4,
+      railY: bounds.min.y + 7.85,
+    };
+  }, [bounds]);
+  const { center, size, wallY, railY } = layout;
+  const wallMaterial = <meshStandardMaterial color="#020b11" emissive="#062028" emissiveIntensity={0.55} roughness={0.92} side={THREE.DoubleSide} />;
+
+  return (
+    <group>
+      <mesh position={[center.x, wallY, bounds.min.z]} receiveShadow><boxGeometry args={[size.x + 0.3, 8, 0.22]} />{wallMaterial}</mesh>
+      <mesh position={[center.x, wallY, bounds.max.z]} receiveShadow><boxGeometry args={[size.x + 0.3, 8, 0.22]} />{wallMaterial}</mesh>
+      <mesh position={[bounds.min.x, wallY, center.z]} receiveShadow><boxGeometry args={[0.22, 8, size.z + 0.3]} />{wallMaterial}</mesh>
+      <mesh position={[bounds.max.x, wallY, center.z]} receiveShadow><boxGeometry args={[0.22, 8, size.z + 0.3]} />{wallMaterial}</mesh>
+
+      <mesh position={[center.x, railY, bounds.min.z + 0.13]}><boxGeometry args={[size.x, 0.09, 0.09]} /><meshBasicMaterial color="#16e6d1" toneMapped={false} /></mesh>
+      <mesh position={[center.x, railY, bounds.max.z - 0.13]}><boxGeometry args={[size.x, 0.09, 0.09]} /><meshBasicMaterial color="#7c5cff" toneMapped={false} /></mesh>
+      <mesh position={[bounds.min.x + 0.13, railY, center.z]}><boxGeometry args={[0.09, 0.09, size.z]} /><meshBasicMaterial color="#7c5cff" toneMapped={false} /></mesh>
+      <mesh position={[bounds.max.x - 0.13, railY, center.z]}><boxGeometry args={[0.09, 0.09, size.z]} /><meshBasicMaterial color="#16e6d1" toneMapped={false} /></mesh>
+
+      {[
+        [bounds.min.x, bounds.min.z, "#16e6d1"],
+        [bounds.max.x, bounds.min.z, "#7c5cff"],
+        [bounds.min.x, bounds.max.z, "#7c5cff"],
+        [bounds.max.x, bounds.max.z, "#16e6d1"],
+      ].map(([x, z, color]) => (
+        <group key={`${x}-${z}`} position={[x, bounds.min.y, z]}>
+          <mesh position={[0, 4, 0]}><cylinderGeometry args={[0.08, 0.08, 8.2, 8]} /><meshBasicMaterial color={color} toneMapped={false} /></mesh>
+          <pointLight position={[0, 5.5, 0]} color={color} intensity={2.2} distance={7} decay={2} />
+        </group>
+      ))}
+    </group>
+  );
 }
 
 function City({ onReady }) {
@@ -78,7 +127,10 @@ function City({ onReady }) {
     const center = box.getCenter(new THREE.Vector3());
     model.position.set(-center.x, -box.min.y, -center.z);
     model.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(model);
     const roads = [];
+    const obstacles = [];
+    const colliders = [];
     model.traverse((child) => {
       if (!child.isMesh) return;
       child.castShadow = false;
@@ -90,81 +142,138 @@ function City({ onReady }) {
         if (/road_/i.test(ancestor.name || "")) { isRoad = true; break; }
         ancestor = ancestor.parent;
       }
+      if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+      const collider = { mesh: child, box: child.geometry.boundingBox.clone().applyMatrix4(child.matrixWorld) };
+      colliders.push(collider);
       if (isRoad) roads.push(child);
+      else obstacles.push(collider);
     });
     const spawn = findRoadSpawn(roads);
-    const stopDetails = [
-      { id: "about", index: "01", label: "About me", color: "#16e6d1" },
-      { id: "experience", index: "02", label: "Experience", color: "#7c5cff" },
-      { id: "projects", index: "03", label: "Projects", color: "#16e6d1" },
-      { id: "stack", index: "04", label: "AI stack", color: "#7c5cff" },
-    ];
-    const stops = spawn.stopPoints.map((position, index) => ({ ...stopDetails[index], position }));
-    return { model, roads, spawn, stops };
+    return { model, roads, obstacles, colliders, spawn, bounds };
   }, [scene]);
   useEffect(() => onReady(world), [onReady, world]);
-  return <primitive object={world.model} />;
+  return <><primitive object={world.model} /><CityBoundary bounds={world.bounds} /><FantasyKnight encounter={world.spawn.encounter} /><IsometricRoom encounter={world.spawn.experience} /></>;
 }
 
-function Rover() {
-  const { scene } = useGLTF("/models/lprv-rover.glb");
-  const rover = useMemo(() => {
+function FantasyKnight({ encounter }) {
+  const { scene } = useGLTF("/models/fantasy_knight.glb");
+  const knight = useMemo(() => {
     const model = scene.clone(true);
     const box = new THREE.Box3().setFromObject(model);
     const size = box.getSize(new THREE.Vector3());
-    model.scale.setScalar(0.75 / Math.max(size.x, size.z));
+    model.scale.setScalar(1.6 / size.y);
     const scaled = new THREE.Box3().setFromObject(model);
     const center = scaled.getCenter(new THREE.Vector3());
-    model.position.set(-center.x, -scaled.min.y + 0.08, -center.z);
-    model.traverse((child) => { if (child.isMesh) { child.castShadow = true; child.receiveShadow = true; } });
+    model.position.set(-center.x, -scaled.min.y, -center.z);
+    model.traverse((child) => {
+      if (!child.isMesh) return;
+      child.castShadow = true;
+      child.receiveShadow = true;
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      materials.filter(Boolean).forEach((material) => {
+        if (material.map) material.map.colorSpace = THREE.SRGBColorSpace;
+        material.needsUpdate = true;
+      });
+    });
     return model;
   }, [scene]);
-  return <primitive object={rover} rotation={[0, -Math.PI / 2, 0]} />;
+
+  return (
+    <group position={encounter.position} rotation={[0, encounter.heading, 0]}>
+      <primitive object={knight} />
+      <pointLight position={[0, 1.25, 0.35]} color="#b9fff8" intensity={2.5} distance={5} decay={2} />
+      <Html center position={[0, 2.2, 0]} distanceFactor={8}>
+        <div className="whitespace-nowrap rounded-full border border-[#16e6d1]/35 bg-[#031017]/90 px-3 py-1.5 text-[7px] font-black uppercase tracking-[.18em] text-[#b9fff8] shadow-xl backdrop-blur-md">Approach · About Isuru</div>
+      </Html>
+    </group>
+  );
+}
+
+function IsometricRoom({ encounter }) {
+  const { scene } = useGLTF("/models/isometric_room.glb");
+  const room = useMemo(() => {
+    const model = scene.clone(true);
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
+    model.scale.setScalar(2.8 / Math.max(size.x, size.z));
+    const scaled = new THREE.Box3().setFromObject(model);
+    const center = scaled.getCenter(new THREE.Vector3());
+    model.position.set(-center.x, -scaled.min.y, -center.z);
+    model.traverse((child) => {
+      if (!child.isMesh) return;
+      child.castShadow = true;
+      child.receiveShadow = true;
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      materials.filter(Boolean).forEach((material) => {
+        if (material.map) material.map.colorSpace = THREE.SRGBColorSpace;
+        if (material.emissiveMap) material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+        material.needsUpdate = true;
+      });
+    });
+    return model;
+  }, [scene]);
+
+  return (
+    <group position={encounter.position} rotation={[0, encounter.heading + Math.PI, 0]}>
+      <primitive object={room} />
+      <pointLight position={[0, 1.1, 0]} color="#7c5cff" intensity={20} distance={4.5} decay={2} />
+      <Html center position={[0, 1.75, 0]} distanceFactor={8}>
+        <div className="whitespace-nowrap rounded-full border border-[#7c5cff]/40 bg-[#08051a]/90 px-3 py-1.5 text-[7px] font-black uppercase tracking-[.18em] text-[#d6d0ff] shadow-xl backdrop-blur-md">Approach · Experience</div>
+      </Html>
+    </group>
+  );
+}
+
+function HoverBike() {
+  const { scene } = useGLTF("/models/hover_bike_-_the_rocket.glb");
+  const bike = useMemo(() => {
+    const model = scene.clone(true);
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
+    model.scale.setScalar(1.9 / Math.max(size.x, size.z));
+    const scaled = new THREE.Box3().setFromObject(model);
+    const center = scaled.getCenter(new THREE.Vector3());
+    model.position.set(-center.x, -scaled.min.y, -center.z);
+    model.traverse((child) => {
+      if (!child.isMesh) return;
+      child.castShadow = true;
+      child.receiveShadow = true;
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      materials.filter(Boolean).forEach((material) => {
+        if (material.map) material.map.colorSpace = THREE.SRGBColorSpace;
+        if (material.emissiveMap) material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+        material.needsUpdate = true;
+      });
+    });
+    return model;
+  }, [scene]);
+  return <primitive object={bike} rotation={[0, Math.PI / 2, 0]} />;
 }
 
 function Loader() {
   const { progress } = useProgress();
-  return <Html center><div className="w-60 border border-cyan-300/20 bg-[#07141d]/95 p-4 text-white shadow-2xl"><div className="mb-3 flex justify-between text-[8px] font-bold uppercase tracking-[.22em]"><span>Loading portfolio route</span><span>{Math.round(progress)}%</span></div><div className="h-1 bg-white/10"><div className="h-full bg-[#16e6d1]" style={{ width: `${progress}%` }} /></div></div></Html>;
+  return <Html center><div className="w-60 border border-cyan-300/20 bg-[#07141d]/95 p-4 text-white shadow-2xl"><div className="mb-3 flex justify-between text-[8px] font-bold uppercase tracking-[.22em]"><span>Loading city</span><span>{Math.round(progress)}%</span></div><div className="h-1 bg-white/10"><div className="h-full bg-[#16e6d1]" style={{ width: `${progress}%` }} /></div></div></Html>;
 }
 
-function PortfolioMarkers({ stops = [] }) {
-  return stops.map((stop) => (
-    <group key={stop.id} position={[stop.position.x, stop.position.y + 0.08, stop.position.z]}>
-      <mesh position={[0, 0.65, 0]}>
-        <cylinderGeometry args={[0.025, 0.025, 1.3, 10]} />
-        <meshBasicMaterial color={stop.color} transparent opacity={0.75} />
-      </mesh>
-      <mesh position={[0, 1.34, 0]} rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[0.22, 0.025, 10, 32]} />
-        <meshBasicMaterial color={stop.color} toneMapped={false} />
-      </mesh>
-      <pointLight position={[0, 1.15, 0]} color={stop.color} intensity={1.8} distance={4} />
-      <Html center position={[0, 1.75, 0]} distanceFactor={7}>
-        <div className="checkpoint-label whitespace-nowrap rounded-full border border-cyan-200/25 bg-[#06131c]/90 px-3 py-1.5 text-[7px] font-black uppercase tracking-[.18em] text-white shadow-xl backdrop-blur-md">
-          <span style={{ color: stop.color }}>{stop.index}</span><span className="mx-1.5 text-white/25">/</span>{stop.label}
-        </div>
-      </Html>
-    </group>
-  ));
-}
-
-function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, onCheckpoint }) {
+function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, onProfileProximity, onExperienceProximity }) {
   const car = useRef();
   const bodyVisual = useRef();
   const { camera, gl } = useThree();
   const [, getKeys] = useKeyboardControls();
   const speed = useRef(0), steering = useRef(0), heading = useRef(0), spawned = useRef(false);
-  const previousSpeed = useRef(0), suspensionOffset = useRef(0), suspensionVelocity = useRef(0);
   const lookYaw = useRef(0), lookPitch = useRef(0.18), lastLookInput = useRef(0), lastTelemetry = useRef(0);
+  const cameraDistance = useRef(4);
   const downRay = useMemo(() => new THREE.Raycaster(), []), wallRay = useMemo(() => new THREE.Raycaster(), []), cameraRay = useMemo(() => new THREE.Raycaster(), []);
   const down = useMemo(() => new THREE.Vector3(0, -1, 0), []), forward = useMemo(() => new THREE.Vector3(), []);
-  const candidate = useMemo(() => new THREE.Vector3(), []), normal = useMemo(() => new THREE.Vector3(0, 1, 0), []);
-  const probe = useMemo(() => new THREE.Vector3(), []), side = useMemo(() => new THREE.Vector3(), []);
+  const candidate = useMemo(() => new THREE.Vector3(), []), normal = useMemo(() => new THREE.Vector3(0, 1, 0), []), surfaceNormal = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const rayOrigin = useMemo(() => new THREE.Vector3(), []), travelDirection = useMemo(() => new THREE.Vector3(), []), viewDirection = useMemo(() => new THREE.Vector3(), []);
   const matrix = useMemo(() => new THREE.Matrix4(), []), xAxis = useMemo(() => new THREE.Vector3(), []), zAxis = useMemo(() => new THREE.Vector3(), []);
   const targetQuaternion = useMemo(() => new THREE.Quaternion(), []), cameraGoal = useMemo(() => new THREE.Vector3(), []), cameraTarget = useMemo(() => new THREE.Vector3(), []);
   const cameraOrigin = useMemo(() => new THREE.Vector3(), []), cameraVector = useMemo(() => new THREE.Vector3(), []);
+  const nearbyObstacles = useRef([]), cameraObstacles = useRef([]);
+  const profileNearby = useRef(false);
+  const experienceNearby = useRef(false);
   const touch = useRef({ id: null, x: 0, y: 0, yaw: 0, pitch: 0 });
-  const nearbyCheckpoint = useRef(null);
 
   useEffect(() => {
     const canvas = gl.domElement;
@@ -197,13 +306,11 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
   }, [active, gl, onUnlock]);
 
   const resetCar = (world) => {
-    car.current.position.copy(world.spawn.position).add(new THREE.Vector3(0, 0.08, 0));
+    car.current.position.copy(world.spawn.position).add(new THREE.Vector3(0, HOVER_HEIGHT, 0));
     heading.current = world.spawn.heading;
+    normal.set(0, 1, 0);
     speed.current = 0;
-    previousSpeed.current = 0;
     steering.current = 0;
-    suspensionOffset.current = 0;
-    suspensionVelocity.current = 0;
     car.current.rotation.set(0, heading.current, 0);
     if (bodyVisual.current) { bodyVisual.current.position.y = 0; bodyVisual.current.rotation.set(0, 0, 0); }
   };
@@ -215,6 +322,7 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     const delta = Math.min(rawDelta, 0.04);
     const keys = getKeys();
     if (keys.reset) resetCar(world);
+    if (!active) speed.current = 0;
 
     const accelerate = active && (keys.accelerate || mobile.accelerate);
     const brake = active && (keys.brake || mobile.brake);
@@ -245,84 +353,101 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     }
     forward.set(Math.sin(heading.current), 0, -Math.cos(heading.current)).normalize();
     candidate.copy(car.current.position).addScaledVector(forward, speed.current * delta);
-    side.set(-forward.z, 0, forward.x);
+    candidate.x = THREE.MathUtils.clamp(
+      candidate.x,
+      world.bounds.min.x + CITY_BOUNDARY_MARGIN,
+      world.bounds.max.x - CITY_BOUNDARY_MARGIN,
+    );
+    candidate.z = THREE.MathUtils.clamp(
+      candidate.z,
+      world.bounds.min.z + CITY_BOUNDARY_MARGIN,
+      world.bounds.max.z - CITY_BOUNDARY_MARGIN,
+    );
 
-    // Probe close to the current road level. This prevents an overhead flyover
-    // from being selected while still allowing ramps, slopes and small seams.
-    const currentRoadY = car.current.position.y - 0.08;
-    const probeOffsets = [
-      [0, 0],
-      [0.2, 0],
-      [-0.2, 0],
-      [0, 0.18],
-      [0, -0.18],
-    ];
-    const probeHits = [];
-    for (const [sideOffset, forwardOffset] of probeOffsets) {
-      probe.copy(candidate).addScaledVector(side, sideOffset).addScaledVector(forward, forwardOffset);
-      downRay.set(new THREE.Vector3(probe.x, currentRoadY + 0.48, probe.z), down);
-      downRay.far = 1.5;
-      const hit = downRay.intersectObjects(world.roads, false).find((item) => {
-        const heightChange = item.point.y - currentRoadY;
-        return heightChange <= 0.42 && heightChange >= -0.9;
-      });
-      probeHits.push(hit || null);
-    }
-    const centerHit = probeHits[0];
-    const rightHit = probeHits[1];
-    const leftHit = probeHits[2];
-    const frontHit = probeHits[3];
-    const rearHit = probeHits[4];
-    // Require the vehicle footprint to remain on the road. A fully supported
-    // cross-shaped fallback is allowed only for tiny gaps between road meshes.
-    const roadHit = centerHit && rightHit && leftHit
-      ? centerHit
-      : (!centerHit && rightHit && leftHit && frontHit && rearHit ? frontHit : null);
-    const travelDirection = speed.current >= 0 ? forward : forward.clone().negate();
-    wallRay.set(new THREE.Vector3(car.current.position.x, car.current.position.y + 0.28, car.current.position.z), travelDirection);
+    // One center probe is sufficient for an airborne vehicle and avoids five
+    // full road-mesh raycasts every frame.
+    const currentRoadY = car.current.position.y - HOVER_HEIGHT;
+    rayOrigin.set(candidate.x, currentRoadY + 0.48, candidate.z);
+    downRay.set(rayOrigin, down);
+    downRay.far = 1.5;
+    const roadHit = downRay.intersectObjects(world.roads, false).find((item) => {
+      const heightChange = item.point.y - currentRoadY;
+      return heightChange <= 0.42 && heightChange >= -0.9;
+    });
+
+    travelDirection.copy(forward).multiplyScalar(speed.current >= 0 ? 1 : -1);
+    rayOrigin.set(car.current.position.x, car.current.position.y + 0.28, car.current.position.z);
+    wallRay.set(rayOrigin, travelDirection);
     wallRay.far = 0.45 + Math.abs(speed.current * delta);
-    const obstacle = Math.abs(speed.current) > 0.15 && wallRay.intersectObject(world.model, true).find((hit) => !world.roads.includes(hit.object));
+    nearbyObstacles.current.length = 0;
+    if (Math.abs(speed.current) > 0.15) {
+      const padding = wallRay.far + 0.7;
+      for (const item of world.obstacles) {
+        if (item.box.max.x < car.current.position.x - padding || item.box.min.x > car.current.position.x + padding || item.box.max.z < car.current.position.z - padding || item.box.min.z > car.current.position.z + padding) continue;
+        nearbyObstacles.current.push(item.mesh);
+      }
+    }
+    const obstacle = nearbyObstacles.current.length > 0 && wallRay.intersectObjects(nearbyObstacles.current, false)[0];
 
-    if (roadHit && !obstacle) {
-      const roadDelta = roadHit.point.y + 0.08 - car.current.position.y;
-      suspensionVelocity.current += roadDelta * 26 * delta;
-      car.current.position.set(candidate.x, roadHit.point.y + 0.08, candidate.z);
-      if (roadHit.face) normal.copy(roadHit.face.normal).transformDirection(roadHit.object.matrixWorld).normalize();
-    } else if (obstacle && Math.abs(speed.current) > 0.15) {
-      speed.current *= -0.16;
-      suspensionVelocity.current += 0.6;
-    } else if (!roadHit && Math.abs(speed.current) > 0.15) {
-      // Road-edge assist turns toward the supported side instead of allowing
-      // the car to cross the edge and become stranded outside the road mesh.
-      const travelSign = Math.sign(speed.current);
-      if (rightHit && !leftHit) heading.current += 1.15 * delta * travelSign;
-      if (leftHit && !rightHit) heading.current -= 1.15 * delta * travelSign;
-      speed.current *= Math.exp(-3.2 * delta);
+    if (obstacle && Math.abs(speed.current) > 0.15) {
+      // Air braking avoids the abrupt reverse impulse that made the drone buck.
+      speed.current *= Math.exp(-10 * delta);
+    } else {
+      let nextY = car.current.position.y;
+      if (roadHit) {
+        const targetHoverY = roadHit.point.y + HOVER_HEIGHT;
+        nextY = THREE.MathUtils.lerp(nextY, targetHoverY, 1 - Math.exp(-5 * delta));
+        if (roadHit.face) {
+          surfaceNormal.copy(roadHit.face.normal).transformDirection(roadHit.object.matrixWorld).normalize();
+          // Some road meshes have reversed triangle winding. Always use the
+          // upward hemisphere and ignore wall-like normals so the orientation
+          // basis can never flip by 180 degrees.
+          if (surfaceNormal.y < 0) surfaceNormal.negate();
+          if (surfaceNormal.y >= 0.55) {
+            normal.lerp(surfaceNormal, 1 - Math.exp(-6 * delta)).normalize();
+          }
+        }
+      } else {
+        normal.lerp(THREE.Object3D.DEFAULT_UP, 1 - Math.exp(-4 * delta)).normalize();
+      }
+      // Horizontal flight never depends on road contact.
+      car.current.position.set(candidate.x, nextY, candidate.z);
     }
 
-    const nearby = world.stops?.find((stop) => stop.position.distanceTo(car.current.position) < 2.1);
-    if (nearby?.id !== nearbyCheckpoint.current) {
-      nearbyCheckpoint.current = nearby?.id || null;
-      if (nearby) onCheckpoint?.(nearby);
+    // Hard safety boundary: keep the complete drone model inside the city
+    // while allowing it to slide along the edge and steer back inward.
+    car.current.position.x = THREE.MathUtils.clamp(car.current.position.x, world.bounds.min.x + CITY_BOUNDARY_MARGIN, world.bounds.max.x - CITY_BOUNDARY_MARGIN);
+    car.current.position.z = THREE.MathUtils.clamp(car.current.position.z, world.bounds.min.z + CITY_BOUNDARY_MARGIN, world.bounds.max.z - CITY_BOUNDARY_MARGIN);
+
+    const profileDx = car.current.position.x - world.spawn.encounter.position.x;
+    const profileDz = car.current.position.z - world.spawn.encounter.position.z;
+    const isProfileNearby = profileDx * profileDx + profileDz * profileDz < 2.5 * 2.5;
+    if (isProfileNearby !== profileNearby.current) {
+      profileNearby.current = isProfileNearby;
+      onProfileProximity?.(isProfileNearby);
+    }
+    const experienceDx = car.current.position.x - world.spawn.experience.position.x;
+    const experienceDz = car.current.position.z - world.spawn.experience.position.z;
+    const isExperienceNearby = experienceDx * experienceDx + experienceDz * experienceDz < 2.8 * 2.8;
+    if (isExperienceNearby !== experienceNearby.current) {
+      experienceNearby.current = isExperienceNearby;
+      onExperienceProximity?.(isExperienceNearby);
     }
 
-    zAxis.copy(forward).projectOnPlane(normal).normalize().negate();
+    if (normal.y < 0.55) normal.lerp(THREE.Object3D.DEFAULT_UP, 1 - Math.exp(-10 * delta)).normalize();
+    zAxis.copy(forward).projectOnPlane(normal);
+    if (zAxis.lengthSq() < 0.0001) zAxis.copy(forward);
+    zAxis.normalize().negate();
     xAxis.crossVectors(normal, zAxis).normalize();
     matrix.makeBasis(xAxis, normal, zAxis);
     targetQuaternion.setFromRotationMatrix(matrix);
-    car.current.quaternion.slerp(targetQuaternion, Math.min(1, delta * 9));
+    car.current.quaternion.rotateTowards(targetQuaternion, 4.5 * delta);
 
-    // Damped suspension plus acceleration pitch and cornering body roll.
-    suspensionVelocity.current -= suspensionOffset.current * 38 * delta;
-    suspensionVelocity.current *= Math.exp(-9 * delta);
-    suspensionOffset.current = THREE.MathUtils.clamp(suspensionOffset.current + suspensionVelocity.current * delta, -0.055, 0.055);
-    const longitudinalAcceleration = (speed.current - previousSpeed.current) / Math.max(delta, 0.001);
-    previousSpeed.current = speed.current;
+    // Keep smooth banking only; speed changes must not pitch or buck the drone.
     if (bodyVisual.current) {
-      bodyVisual.current.position.y = suspensionOffset.current;
-      const pitchTarget = THREE.MathUtils.clamp(-longitudinalAcceleration * 0.012, -0.11, 0.11);
+      bodyVisual.current.position.y = 0;
       const rollTarget = THREE.MathUtils.clamp(-steering.current * Math.abs(speed.current) * 0.018, -0.14, 0.14);
-      bodyVisual.current.rotation.x = THREE.MathUtils.lerp(bodyVisual.current.rotation.x, pitchTarget, 1 - Math.exp(-7 * delta));
+      bodyVisual.current.rotation.x = THREE.MathUtils.lerp(bodyVisual.current.rotation.x, 0, 1 - Math.exp(-7 * delta));
       bodyVisual.current.rotation.z = THREE.MathUtils.lerp(bodyVisual.current.rotation.z, rollTarget, 1 - Math.exp(-8 * delta));
     }
 
@@ -332,14 +457,13 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
       lookPitch.current = THREE.MathUtils.lerp(lookPitch.current, 0.18, 1 - Math.exp(-2.8 * delta));
     }
     const viewHeading = heading.current + lookYaw.current;
-    const viewDirection = new THREE.Vector3(Math.sin(viewHeading), 0, -Math.cos(viewHeading));
+    viewDirection.set(Math.sin(viewHeading), 0, -Math.cos(viewHeading));
     cameraGoal.copy(car.current.position).addScaledVector(viewDirection, -3.6);
     cameraGoal.y += 1.45 + lookPitch.current * 1.5;
     cameraTarget.copy(car.current.position).addScaledVector(viewDirection, 2.2);
     cameraTarget.y += 0.38 + lookPitch.current * 0.8;
 
-    // Keep the rover visible beneath bridges and inside tunnels. If geometry
-    // blocks the desired chase-camera position, move the camera in front of it.
+    // Keep the drone visible beneath bridges and inside tunnels.
     cameraOrigin.copy(car.current.position);
     cameraOrigin.y += 0.32;
     cameraVector.subVectors(cameraGoal, cameraOrigin);
@@ -347,11 +471,17 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     cameraVector.normalize();
     cameraRay.set(cameraOrigin, cameraVector);
     cameraRay.far = desiredCameraDistance;
-    const cameraBlocker = cameraRay.intersectObject(world.model, true)[0];
-    if (cameraBlocker && cameraBlocker.distance < desiredCameraDistance) {
-      cameraGoal.copy(cameraOrigin).addScaledVector(cameraVector, Math.max(0.42, cameraBlocker.distance - 0.14));
+    cameraObstacles.current.length = 0;
+    for (const item of world.colliders) {
+      if (cameraRay.ray.intersectsBox(item.box)) cameraObstacles.current.push(item.mesh);
     }
-    camera.position.lerp(cameraGoal, 1 - Math.exp(-(cameraBlocker ? 18 : 7) * delta));
+    const cameraBlocker = cameraObstacles.current.length > 0 && cameraRay.intersectObjects(cameraObstacles.current, false)[0];
+    const clearDistance = cameraBlocker && cameraBlocker.distance < desiredCameraDistance
+      ? Math.max(0.55, cameraBlocker.distance - 0.14)
+      : desiredCameraDistance;
+    cameraDistance.current = THREE.MathUtils.lerp(cameraDistance.current, clearDistance, 1 - Math.exp(-6 * delta));
+    cameraGoal.copy(cameraOrigin).addScaledVector(cameraVector, Math.min(desiredCameraDistance, cameraDistance.current));
+    camera.position.lerp(cameraGoal, 1 - Math.exp(-7 * delta));
     camera.lookAt(cameraTarget);
 
     const now = performance.now();
@@ -361,19 +491,20 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     }
   });
 
-  return <group ref={car}><group ref={bodyVisual}><Rover /></group></group>;
+  return <group ref={car}><ContactShadows position={[0, -HOVER_HEIGHT + 0.015, 0]} opacity={0.55} scale={2.25} blur={1.8} far={1.6} resolution={512} color="#020609" frames={1} /><group ref={bodyVisual}><HoverBike /></group></group>;
 }
 
 function GameWorld(props) {
   const worldRef = useRef(null);
-  const [world, setWorldState] = useState(null);
-  const setWorld = (value) => { worldRef.current = value; setWorldState(value); };
-  return <><Suspense fallback={<Loader />}><City onReady={setWorld} /><PortfolioMarkers stops={world?.stops || []} /><VehicleController worldRef={worldRef} {...props} /></Suspense></>;
+  const setWorld = (value) => { worldRef.current = value; };
+  return <Suspense fallback={<Loader />}><City onReady={setWorld} /><VehicleController worldRef={worldRef} {...props} /></Suspense>;
 }
 
 export default function HighwayScene(props) {
-  return <div className="absolute inset-0"><KeyboardControls map={keyMap}><Canvas shadows dpr={[1, 1.35]} camera={{ position: [0, 5, 12], fov: 58, near: 0.08, far: 280 }} gl={{ antialias: true, powerPreference: "high-performance" }}><color attach="background" args={["#071821"]} /><fog attach="fog" args={["#071821", 85, 210]} /><ambientLight intensity={0.95} color="#b9f5f1" /><hemisphereLight args={["#78d8df", "#071014", 1.7]} /><directionalLight castShadow position={[45, 75, 35]} intensity={2.8} color="#d9fffb" shadow-mapSize={[1024, 1024]} /><directionalLight position={[-30, 25, -35]} intensity={0.65} color="#7c5cff" /><GameWorld {...props} /></Canvas></KeyboardControls></div>;
+  return <div className="absolute inset-0"><KeyboardControls map={keyMap}><Canvas shadows dpr={[1, 1.35]} camera={{ position: [0, 5, 12], fov: 58, near: 0.08, far: 280 }} gl={{ antialias: true, powerPreference: "high-performance" }}><color attach="background" args={["#071821"]} /><fog attach="fog" args={["#071821", 85, 210]} /><ambientLight intensity={0.62} color="#b9f5f1" /><hemisphereLight args={["#78d8df", "#071014", 1.25]} /><directionalLight castShadow position={[25, 45, 20]} intensity={2.8} color="#d9fffb" shadow-mapSize={[2048, 2048]} shadow-camera-left={-34} shadow-camera-right={34} shadow-camera-top={34} shadow-camera-bottom={-34} shadow-camera-near={1} shadow-camera-far={110} shadow-bias={-0.0003} shadow-normalBias={0.025} /><directionalLight position={[-30, 25, -35]} intensity={0.55} color="#7c5cff" /><GameWorld {...props} /></Canvas></KeyboardControls></div>;
 }
 
 useGLTF.preload("/models/neighbourhood_city_modular_lowpoly.glb");
-useGLTF.preload("/models/lprv-rover.glb");
+useGLTF.preload("/models/hover_bike_-_the_rocket.glb");
+useGLTF.preload("/models/fantasy_knight.glb");
+useGLTF.preload("/models/isometric_room.glb");

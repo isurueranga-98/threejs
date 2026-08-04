@@ -1,8 +1,8 @@
 import "./globals.css";
 
 export const metadata = {
-  title: "AI Engineer / Interactive Portfolio",
-  description: "A driveable three-dimensional AI engineering portfolio.",
+  title: "Isuru Eranga | MLOps Portfolio",
+  description: "An interactive 3D portfolio for Isuru Eranga, MLOps Engineer.",
 };
 
 export default function RootLayout({ children }) {
