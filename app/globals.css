@@ -1,4 +1,6 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
+@source "../app";
+@source "../components";
 
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
