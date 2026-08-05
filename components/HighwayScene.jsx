@@ -96,7 +96,7 @@ function prepareModel(root) {
   });
 }
 
-function CityBoundary({ bounds }) {
+function CityBoundary({ bounds, quality }) {
   const layout = useMemo(() => {
     const center = bounds.getCenter(new THREE.Vector3());
     const size = bounds.getSize(new THREE.Vector3());
@@ -130,14 +130,14 @@ function CityBoundary({ bounds }) {
       ].map(([x, z, color]) => (
         <group key={`${x}-${z}`} position={[x, bounds.min.y, z]}>
           <mesh position={[0, 4, 0]}><cylinderGeometry args={[0.08, 0.08, 8.2, 8]} /><meshBasicMaterial color={color} toneMapped={false} /></mesh>
-          <pointLight position={[0, 5.5, 0]} color={color} intensity={2.2} distance={7} decay={2} />
+          {quality.shadows && <pointLight position={[0, 5.5, 0]} color={color} intensity={2.2} distance={7} decay={2} />}
         </group>
       ))}
     </group>
   );
 }
 
-function City({ onReady }) {
+function City({ onReady, quality }) {
   const { scene } = useGLTF("/models/neighbourhood_city_modular_lowpoly.glb");
   const world = useMemo(() => {
     const model = scene.clone(true);
@@ -173,10 +173,10 @@ function City({ onReady }) {
     return { model, roads, obstacles, colliders, spawn, bounds };
   }, [scene]);
   useEffect(() => onReady(world), [onReady, world]);
-  return <><primitive object={world.model} /><CityBoundary bounds={world.bounds} /><FantasyKnight encounter={world.spawn.encounter} /><IsometricRoom encounter={world.spawn.experience} /></>;
+  return <><primitive object={world.model} /><CityBoundary bounds={world.bounds} quality={quality} /><FantasyKnight encounter={world.spawn.encounter} quality={quality} /><IsometricRoom encounter={world.spawn.experience} quality={quality} /></>;
 }
 
-function FantasyKnight({ encounter }) {
+function FantasyKnight({ encounter, quality }) {
   const modelRoot = useRef();
   useEffect(() => prepareModel(modelRoot.current), []);
 
@@ -185,7 +185,7 @@ function FantasyKnight({ encounter }) {
       <group ref={modelRoot} position={[0, FANTASY_KNIGHT_SCALE * 0.5, 0]} scale={FANTASY_KNIGHT_SCALE}>
         <FantasyKnightModel />
       </group>
-      <pointLight position={[0, 1.25, 0.35]} color="#b9fff8" intensity={2.5} distance={5} decay={2} />
+      {quality.shadows && <pointLight position={[0, 1.25, 0.35]} color="#b9fff8" intensity={2.5} distance={5} decay={2} />}
       <Html center position={[0, 2.2, 0]} distanceFactor={8}>
         <div className="whitespace-nowrap rounded-full border border-[#16e6d1]/35 bg-[#031017]/90 px-3 py-1.5 text-[7px] font-black uppercase tracking-[.18em] text-[#b9fff8] shadow-xl backdrop-blur-md">Approach · About Isuru</div>
       </Html>
@@ -193,7 +193,7 @@ function FantasyKnight({ encounter }) {
   );
 }
 
-function IsometricRoom({ encounter }) {
+function IsometricRoom({ encounter, quality }) {
   const modelRoot = useRef();
   useEffect(() => prepareModel(modelRoot.current), []);
 
@@ -202,7 +202,7 @@ function IsometricRoom({ encounter }) {
       <group ref={modelRoot} position={[0, ISOMETRIC_ROOM_SCALE * 0.04046, 0]} scale={ISOMETRIC_ROOM_SCALE}>
         <IsometricRoomModel />
       </group>
-      <pointLight position={[0, 1.1, 0]} color="#7c5cff" intensity={20} distance={4.5} decay={2} />
+      {quality.shadows && <pointLight position={[0, 1.1, 0]} color="#7c5cff" intensity={20} distance={4.5} decay={2} />}
       <Html center position={[0, 1.75, 0]} distanceFactor={8}>
         <div className="whitespace-nowrap rounded-full border border-[#7c5cff]/40 bg-[#08051a]/90 px-3 py-1.5 text-[7px] font-black uppercase tracking-[.18em] text-[#d6d0ff] shadow-xl backdrop-blur-md">Approach · Experience</div>
       </Html>
@@ -225,7 +225,7 @@ function Loader() {
   return <Html center><div className="w-60 border border-cyan-300/20 bg-[#07141d]/95 p-4 text-white shadow-2xl"><div className="mb-3 flex justify-between text-[8px] font-bold uppercase tracking-[.22em]"><span>Loading city</span><span>{Math.round(progress)}%</span></div><div className="h-1 bg-white/10"><div className="h-full bg-[#16e6d1]" style={{ width: `${progress}%` }} /></div></div></Html>;
 }
 
-function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, onProfileProximity, onExperienceProximity }) {
+function VehicleController({ worldRef, active, mobile, quality, onUnlock, onTelemetry, onProfileProximity, onExperienceProximity }) {
   const car = useRef();
   const bodyVisual = useRef();
   const { camera, gl } = useThree();
@@ -461,17 +461,57 @@ function VehicleController({ worldRef, active, mobile, onUnlock, onTelemetry, on
     }
   });
 
-  return <group ref={car}><ContactShadows position={[0, -HOVER_HEIGHT + 0.015, 0]} opacity={0.55} scale={2.25} blur={1.8} far={1.6} resolution={512} color="#020609" frames={1} /><group ref={bodyVisual}><HoverBike /></group></group>;
+  return <group ref={car}>{quality.contactShadows && <ContactShadows position={[0, -HOVER_HEIGHT + 0.015, 0]} opacity={0.55} scale={2.25} blur={1.8} far={1.6} resolution={quality.shadowMapSize >= 1024 ? 512 : 256} color="#020609" frames={1} />}<group ref={bodyVisual}><HoverBike /></group></group>;
 }
 
 function GameWorld(props) {
   const worldRef = useRef(null);
   const setWorld = (value) => { worldRef.current = value; };
-  return <Suspense fallback={<Loader />}><City onReady={setWorld} /><VehicleController worldRef={worldRef} {...props} /></Suspense>;
+  return <Suspense fallback={<Loader />}><City onReady={setWorld} quality={props.quality} /><VehicleController worldRef={worldRef} {...props} /></Suspense>;
+}
+
+function CanvasRuntime({ onContextLost, onContextRestored }) {
+  const { gl } = useThree();
+  const lastLog = useRef(0);
+
+  useEffect(() => {
+    const canvas = gl.domElement;
+    const handleLost = (event) => {
+      event.preventDefault();
+      console.warn("WebGL context lost.");
+      onContextLost?.();
+    };
+    const handleRestored = () => {
+      console.info("WebGL context restored.");
+      onContextRestored?.();
+    };
+    canvas.addEventListener("webglcontextlost", handleLost, false);
+    canvas.addEventListener("webglcontextrestored", handleRestored, false);
+    return () => {
+      canvas.removeEventListener("webglcontextlost", handleLost);
+      canvas.removeEventListener("webglcontextrestored", handleRestored);
+    };
+  }, [gl, onContextLost, onContextRestored]);
+
+  useFrame(() => {
+    if (process.env.NODE_ENV !== "development") return;
+    const now = performance.now();
+    if (now - lastLog.current < 5000) return;
+    lastLog.current = now;
+    console.debug("Renderer info", {
+      calls: gl.info.render.calls,
+      triangles: gl.info.render.triangles,
+      geometries: gl.info.memory.geometries,
+      textures: gl.info.memory.textures,
+    });
+  });
+
+  return null;
 }
 
 export default function HighwayScene(props) {
-  return <div className="absolute inset-0"><KeyboardControls map={keyMap}><Canvas shadows dpr={[1, 1.35]} camera={{ position: [0, 5, 12], fov: 58, near: 0.08, far: 280 }} gl={{ antialias: true, powerPreference: "high-performance" }}><color attach="background" args={["#071821"]} /><fog attach="fog" args={["#071821", 85, 210]} /><ambientLight intensity={0.62} color="#b9f5f1" /><hemisphereLight args={["#78d8df", "#071014", 1.25]} /><directionalLight castShadow position={[25, 45, 20]} intensity={2.8} color="#d9fffb" shadow-mapSize={[2048, 2048]} shadow-camera-left={-34} shadow-camera-right={34} shadow-camera-top={34} shadow-camera-bottom={-34} shadow-camera-near={1} shadow-camera-far={110} shadow-bias={-0.0003} shadow-normalBias={0.025} /><directionalLight position={[-30, 25, -35]} intensity={0.55} color="#7c5cff" /><GameWorld {...props} /></Canvas></KeyboardControls></div>;
+  const quality = props.quality || { dpr: [1, 1.35], antialias: true, shadows: true, contactShadows: true, shadowMapSize: 1024 };
+  return <div className="absolute inset-0"><KeyboardControls map={keyMap}><Canvas shadows={quality.shadows} dpr={quality.dpr} camera={{ position: [0, 5, 12], fov: 58, near: 0.08, far: 280 }} gl={{ alpha: true, antialias: quality.antialias, powerPreference: "high-performance", preserveDrawingBuffer: false, failIfMajorPerformanceCaveat: false }} onCreated={({ gl }) => { gl.outputColorSpace = THREE.SRGBColorSpace; gl.toneMapping = THREE.ACESFilmicToneMapping; gl.toneMappingExposure = 1; gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.pixelRatio || 1.35)); }}><CanvasRuntime onContextLost={props.onContextLost} onContextRestored={props.onContextRestored} /><color attach="background" args={["#071821"]} /><fog attach="fog" args={["#071821", 85, 210]} /><ambientLight intensity={0.62} color="#b9f5f1" /><hemisphereLight args={["#78d8df", "#071014", 1.25]} />{quality.shadows && <directionalLight castShadow position={[25, 45, 20]} intensity={2.8} color="#d9fffb" shadow-mapSize={[quality.shadowMapSize, quality.shadowMapSize]} shadow-camera-left={-34} shadow-camera-right={34} shadow-camera-top={34} shadow-camera-bottom={-34} shadow-camera-near={1} shadow-camera-far={110} shadow-bias={-0.0003} shadow-normalBias={0.025} />}<directionalLight position={[-30, 25, -35]} intensity={quality.shadows ? 0.55 : 0.35} color="#7c5cff" /><GameWorld {...props} quality={quality} /></Canvas></KeyboardControls></div>;
 }
 
 useGLTF.preload("/models/neighbourhood_city_modular_lowpoly.glb");

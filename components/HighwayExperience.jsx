@@ -1,11 +1,45 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useState } from "react";
+import { Component, useCallback, useEffect, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BriefcaseBusiness, Building2, CircleGauge, Code2, Database, GitBranch, Info, MapPin, Rocket, RotateCcw, Server, UserRound, Workflow, X } from "lucide-react";
+import { useRenderingProfile } from "./renderingProfile";
 
 const HighwayScene = dynamic(() => import("./HighwayScene"), { ssr: false });
 const emptyControls = { accelerate: false, brake: false, left: false, right: false };
+
+class SceneErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { failed: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error) {
+    console.error("3D scene failed to load.", error);
+  }
+
+  render() {
+    if (this.state.failed) return this.props.fallback;
+    return this.props.children;
+  }
+}
+
+function SceneFallback({ title = "3D content could not be loaded on this device.", detail = "Please update your browser or try again." }) {
+  return (
+    <div className="absolute inset-0 z-30 grid place-items-center bg-[#041018]/90 p-6 text-center text-white">
+      <div className="max-w-sm border border-[#16e6d1]/25 bg-[#06131c]/90 p-6 shadow-2xl">
+        <div className="mx-auto mb-4 grid h-11 w-11 place-items-center border border-[#16e6d1]/35 text-[#16e6d1]"><Info size={18} /></div>
+        <h2 className="font-display text-3xl leading-none text-[#effffc]">{title}</h2>
+        <p className="mt-4 text-xs leading-6 text-white/58">{detail}</p>
+      </div>
+    </div>
+  );
+}
+
 export default function HighwayExperience() {
   const [active, setActive] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -13,6 +47,10 @@ export default function HighwayExperience() {
   const [mobile, setMobile] = useState(emptyControls);
   const [profileOpen, setProfileOpen] = useState(false);
   const [experienceOpen, setExperienceOpen] = useState(false);
+  const [renderPaused, setRenderPaused] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+  const renderingProfile = useRenderingProfile();
+  const sceneActive = active && !renderPaused && !contextLost;
 
   const control = (name, value) => setMobile((current) => ({ ...current, [name]: value }));
   const hold = (name) => ({
@@ -42,6 +80,41 @@ export default function HighwayExperience() {
     setExperienceOpen(false);
     setActive(true);
   }, []);
+  const handleContextLost = useCallback(() => {
+    setMobile(emptyControls);
+    setContextLost(true);
+    setActive(false);
+  }, []);
+  const handleContextRestored = useCallback(() => {
+    setContextLost(false);
+  }, []);
+  useEffect(() => {
+    const pauseForBrowser = () => {
+      setRenderPaused(true);
+      setMobile(emptyControls);
+    };
+    const resumeForBrowser = () => setRenderPaused(false);
+    const handleVisibility = () => {
+      if (document.hidden) pauseForBrowser();
+      else resumeForBrowser();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", pauseForBrowser);
+    window.addEventListener("pageshow", resumeForBrowser);
+    window.addEventListener("freeze", pauseForBrowser);
+    window.addEventListener("resume", resumeForBrowser);
+    window.addEventListener("orientationchange", pauseForBrowser);
+    window.addEventListener("resize", resumeForBrowser);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", pauseForBrowser);
+      window.removeEventListener("pageshow", resumeForBrowser);
+      window.removeEventListener("freeze", pauseForBrowser);
+      window.removeEventListener("resume", resumeForBrowser);
+      window.removeEventListener("orientationchange", pauseForBrowser);
+      window.removeEventListener("resize", resumeForBrowser);
+    };
+  }, []);
   const stackItems = [
     { icon: Server, label: "Infrastructure", value: "Cloud native" },
     { icon: Workflow, label: "Pipelines", value: "CI/CD for ML" },
@@ -50,20 +123,29 @@ export default function HighwayExperience() {
   ];
 
   return (
-    <main className="relative h-[100svh] min-h-[560px] overflow-hidden bg-[#071821] text-white">
-      <HighwayScene active={active} mobile={mobile} onUnlock={pause} onTelemetry={setTelemetry} onProfileProximity={showProfile} onExperienceProximity={showExperience} />
+    <main className="three-container relative min-h-[560px] overflow-hidden bg-[#071821] text-white">
+      {!renderingProfile.ready ? (
+        <SceneFallback title="Preparing 3D capability check." detail="Checking this browser before starting the WebGL scene." />
+      ) : !renderingProfile.supported ? (
+        <SceneFallback title="This 3D portfolio needs WebGL 2." detail={renderingProfile.reason} />
+      ) : (
+        <SceneErrorBoundary fallback={<SceneFallback />}>
+          <HighwayScene active={sceneActive} quality={renderingProfile.settings} qualityLevel={renderingProfile.level} mobile={mobile} onUnlock={pause} onTelemetry={setTelemetry} onProfileProximity={showProfile} onExperienceProximity={showExperience} onContextLost={handleContextLost} onContextRestored={handleContextRestored} />
+        </SceneErrorBoundary>
+      )}
       <div className="vignette pointer-events-none absolute inset-0" />
       <div className="grain pointer-events-none absolute inset-0 opacity-[.07] mix-blend-overlay" />
+      {contextLost && <SceneFallback title="WebGL context was lost." detail="The 3D view was paused to protect the browser. Reload the page if it does not recover automatically." />}
 
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between p-5 md:p-8">
         <div className="flex items-center gap-3">
           <div className="grid h-10 w-10 place-items-center rounded-sm border border-[#16e6d1]/40 bg-[#07141d]/70 text-[#16e6d1] backdrop-blur-md"><Code2 size={17} /></div>
-          <div><div className="text-[10px] font-bold uppercase tracking-[.22em]">Isuru Eranga</div><div className="mt-1 flex items-center gap-1.5 text-[8px] uppercase tracking-[.16em] text-white/55"><span className={`h-1 w-1 rounded-full ${active ? "animate-pulse bg-[#16e6d1]" : "bg-[#7c5cff]"}`} /> {active ? "Portfolio flight active" : "MLOps portfolio"}</div></div>
+          <div><div className="text-[10px] font-bold uppercase tracking-[.22em]">Isuru Eranga</div><div className="mt-1 flex items-center gap-1.5 text-[8px] uppercase tracking-[.16em] text-white/55"><span className={`h-1 w-1 rounded-full ${sceneActive ? "animate-pulse bg-[#16e6d1]" : "bg-[#7c5cff]"}`} /> {sceneActive ? "Portfolio flight active" : `MLOps portfolio · ${renderingProfile.level}`}</div></div>
         </div>
         <button onClick={() => setAboutOpen(true)} className="pointer-events-auto grid h-10 w-10 place-items-center rounded-full border border-white/25 bg-black/20 backdrop-blur-md transition-colors hover:bg-white hover:text-black" aria-label="Open game information"><Info size={15} /></button>
       </header>
 
-      {active && (
+      {sceneActive && (
         <>
           <div className="pointer-events-none absolute bottom-7 right-6 z-20 flex items-end gap-4 md:bottom-8 md:right-8">
             <div className="text-right"><div className="text-[8px] font-bold uppercase tracking-[.2em] text-white/45">{telemetry.reverse ? "Reverse" : "Speed"}</div><div className="font-display text-5xl tabular-nums leading-none tracking-[-.06em]">{String(telemetry.speed).padStart(2, "0")}</div><div className="mt-1 text-[8px] font-bold uppercase tracking-[.2em] text-white/45">km/h</div></div>
@@ -119,7 +201,7 @@ export default function HighwayExperience() {
         </section>
       )}
 
-      {active && <div className="absolute inset-x-4 bottom-5 z-30 flex items-end justify-between md:hidden">
+      {sceneActive && <div className="absolute inset-x-4 bottom-5 z-30 flex items-end justify-between md:hidden">
         <div className="flex gap-2"><button className="drive-key" aria-label="Steer left" {...hold("left")}><ArrowLeft size={24} /></button><button className="drive-key" aria-label="Steer right" {...hold("right")}><ArrowRight size={24} /></button></div>
         <div className="flex gap-2"><button className="drive-key bg-[#803326]/70" aria-label="Brake or reverse" {...hold("brake")}><ArrowDown size={24} /></button><button className="drive-key bg-[#245d36]/70" aria-label="Accelerate" {...hold("accelerate")}><ArrowUp size={24} /></button></div>
       </div>}
