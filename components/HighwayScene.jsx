@@ -4,10 +4,16 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { ContactShadows, Html, KeyboardControls, useGLTF, useKeyboardControls, useProgress } from "@react-three/drei";
 import { Suspense, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
+import { Model as FantasyKnightModel } from "./models/FantasyKnightModel";
+import { Model as HoverBikeModel } from "./models/HoverBikeModel";
+import { Model as IsometricRoomModel } from "./models/IsometricRoomModel";
 
 const WORLD_SIZE = 52;
 const HOVER_HEIGHT = 0.65;
 const CITY_BOUNDARY_MARGIN = 1;
+const HOVER_BIKE_SCALE = 1.9 / 845.51309;
+const FANTASY_KNIGHT_SCALE = 1.6;
+const ISOMETRIC_ROOM_SCALE = 2.8 / 4.26833;
 const keyMap = [
   { name: "accelerate", keys: ["KeyW", "ArrowUp"] },
   { name: "brake", keys: ["KeyS", "ArrowDown"] },
@@ -73,6 +79,21 @@ function findRoadSpawn(meshes) {
       heading: Math.atan2(experienceFaceRoad.x, experienceFaceRoad.z) + Math.PI / 2,
     },
   };
+}
+
+function prepareModel(root) {
+  if (!root) return;
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    child.castShadow = true;
+    child.receiveShadow = true;
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    materials.filter(Boolean).forEach((material) => {
+      if (material.map) material.map.colorSpace = THREE.SRGBColorSpace;
+      if (material.emissiveMap) material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+      material.needsUpdate = true;
+    });
+  });
 }
 
 function CityBoundary({ bounds }) {
@@ -156,31 +177,14 @@ function City({ onReady }) {
 }
 
 function FantasyKnight({ encounter }) {
-  const { scene } = useGLTF("/models/fantasy_knight.glb");
-  const knight = useMemo(() => {
-    const model = scene.clone(true);
-    const box = new THREE.Box3().setFromObject(model);
-    const size = box.getSize(new THREE.Vector3());
-    model.scale.setScalar(1.6 / size.y);
-    const scaled = new THREE.Box3().setFromObject(model);
-    const center = scaled.getCenter(new THREE.Vector3());
-    model.position.set(-center.x, -scaled.min.y, -center.z);
-    model.traverse((child) => {
-      if (!child.isMesh) return;
-      child.castShadow = true;
-      child.receiveShadow = true;
-      const materials = Array.isArray(child.material) ? child.material : [child.material];
-      materials.filter(Boolean).forEach((material) => {
-        if (material.map) material.map.colorSpace = THREE.SRGBColorSpace;
-        material.needsUpdate = true;
-      });
-    });
-    return model;
-  }, [scene]);
+  const modelRoot = useRef();
+  useEffect(() => prepareModel(modelRoot.current), []);
 
   return (
     <group position={encounter.position} rotation={[0, encounter.heading, 0]}>
-      <primitive object={knight} />
+      <group ref={modelRoot} position={[0, FANTASY_KNIGHT_SCALE * 0.5, 0]} scale={FANTASY_KNIGHT_SCALE}>
+        <FantasyKnightModel />
+      </group>
       <pointLight position={[0, 1.25, 0.35]} color="#b9fff8" intensity={2.5} distance={5} decay={2} />
       <Html center position={[0, 2.2, 0]} distanceFactor={8}>
         <div className="whitespace-nowrap rounded-full border border-[#16e6d1]/35 bg-[#031017]/90 px-3 py-1.5 text-[7px] font-black uppercase tracking-[.18em] text-[#b9fff8] shadow-xl backdrop-blur-md">Approach · About Isuru</div>
@@ -190,32 +194,14 @@ function FantasyKnight({ encounter }) {
 }
 
 function IsometricRoom({ encounter }) {
-  const { scene } = useGLTF("/models/isometric_room.glb");
-  const room = useMemo(() => {
-    const model = scene.clone(true);
-    const box = new THREE.Box3().setFromObject(model);
-    const size = box.getSize(new THREE.Vector3());
-    model.scale.setScalar(2.8 / Math.max(size.x, size.z));
-    const scaled = new THREE.Box3().setFromObject(model);
-    const center = scaled.getCenter(new THREE.Vector3());
-    model.position.set(-center.x, -scaled.min.y, -center.z);
-    model.traverse((child) => {
-      if (!child.isMesh) return;
-      child.castShadow = true;
-      child.receiveShadow = true;
-      const materials = Array.isArray(child.material) ? child.material : [child.material];
-      materials.filter(Boolean).forEach((material) => {
-        if (material.map) material.map.colorSpace = THREE.SRGBColorSpace;
-        if (material.emissiveMap) material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-        material.needsUpdate = true;
-      });
-    });
-    return model;
-  }, [scene]);
+  const modelRoot = useRef();
+  useEffect(() => prepareModel(modelRoot.current), []);
 
   return (
     <group position={encounter.position} rotation={[0, encounter.heading + Math.PI, 0]}>
-      <primitive object={room} />
+      <group ref={modelRoot} position={[0, ISOMETRIC_ROOM_SCALE * 0.04046, 0]} scale={ISOMETRIC_ROOM_SCALE}>
+        <IsometricRoomModel />
+      </group>
       <pointLight position={[0, 1.1, 0]} color="#7c5cff" intensity={20} distance={4.5} decay={2} />
       <Html center position={[0, 1.75, 0]} distanceFactor={8}>
         <div className="whitespace-nowrap rounded-full border border-[#7c5cff]/40 bg-[#08051a]/90 px-3 py-1.5 text-[7px] font-black uppercase tracking-[.18em] text-[#d6d0ff] shadow-xl backdrop-blur-md">Approach · Experience</div>
@@ -225,29 +211,13 @@ function IsometricRoom({ encounter }) {
 }
 
 function HoverBike() {
-  const { scene } = useGLTF("/models/hover_bike_-_the_rocket.glb");
-  const bike = useMemo(() => {
-    const model = scene.clone(true);
-    const box = new THREE.Box3().setFromObject(model);
-    const size = box.getSize(new THREE.Vector3());
-    model.scale.setScalar(1.9 / Math.max(size.x, size.z));
-    const scaled = new THREE.Box3().setFromObject(model);
-    const center = scaled.getCenter(new THREE.Vector3());
-    model.position.set(-center.x, -scaled.min.y, -center.z);
-    model.traverse((child) => {
-      if (!child.isMesh) return;
-      child.castShadow = true;
-      child.receiveShadow = true;
-      const materials = Array.isArray(child.material) ? child.material : [child.material];
-      materials.filter(Boolean).forEach((material) => {
-        if (material.map) material.map.colorSpace = THREE.SRGBColorSpace;
-        if (material.emissiveMap) material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-        material.needsUpdate = true;
-      });
-    });
-    return model;
-  }, [scene]);
-  return <primitive object={bike} rotation={[0, Math.PI / 2, 0]} />;
+  const modelRoot = useRef();
+  useEffect(() => prepareModel(modelRoot.current), []);
+  return (
+    <group ref={modelRoot} rotation={[0, Math.PI / 2, 0]} position={[-20.85391 * HOVER_BIKE_SCALE, -17.04044 * HOVER_BIKE_SCALE, 0]} scale={HOVER_BIKE_SCALE}>
+      <HoverBikeModel />
+    </group>
+  );
 }
 
 function Loader() {
@@ -505,6 +475,3 @@ export default function HighwayScene(props) {
 }
 
 useGLTF.preload("/models/neighbourhood_city_modular_lowpoly.glb");
-useGLTF.preload("/models/hover_bike_-_the_rocket.glb");
-useGLTF.preload("/models/fantasy_knight.glb");
-useGLTF.preload("/models/isometric_room.glb");
